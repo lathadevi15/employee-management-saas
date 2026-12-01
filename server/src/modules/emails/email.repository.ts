@@ -15,6 +15,7 @@ export interface CreateEmailJobInput {
   subject: string;
   htmlContent: string;
 }
+import { randomUUID } from "node:crypto";
 
 export async function createEmailJob(
   connection: PoolConnection,
@@ -57,6 +58,7 @@ export interface EmailJob extends RowDataPacket {
   subject: string;
   html_content: string;
   status: string;
+  lock_token: string | null;
   attempts: number;
 }
 
@@ -83,124 +85,177 @@ export async function claimPendingEmailJobs(
     return [];
   }
 
-  const ids = jobs.map((job) => job.id);
-  const placeholders = ids.map(() => "?").join(", ");
+  const claimedJobs: EmailJob[] = [];
 
-  await connection.execute(
-    `UPDATE email_jobs
-SET status = 'processing',
-    attempts = attempts + 1,
-    last_attempt_at = NOW(),
-    locked_at = NOW()
-WHERE id IN (${placeholders})`,
-    ids
-  );
+for (const job of jobs) {
+  const lockToken = randomUUID();
 
-  return jobs.map((job) => ({
+  const [result] = await connection.execute<ResultSetHeader>(
+  `UPDATE email_jobs
+   SET status = 'processing',
+       attempts = attempts + 1,
+       last_attempt_at = NOW(),
+       locked_at = NOW(),
+       lock_token = ?
+   WHERE id = ?
+     AND status = 'pending'`,
+  [lockToken, job.id]
+);
+
+if (result.affectedRows === 0) {
+  continue;
+}
+
+  claimedJobs.push({
     ...job,
     status: "processing",
     attempts: job.attempts + 1,
-  }));
+    lock_token: lockToken,
+  } as EmailJob);
+}
+
+return claimedJobs;
 }
 
 
 export async function markEmailJobAsSent(
   connection: PoolConnection,
   jobId: number,
-  resendEmailId: string
-): Promise<void> {
-  await connection.execute(
+  resendEmailId: string,
+  lockToken: string
+): Promise<boolean> {
+  const [result] = await connection.execute<ResultSetHeader>(
     `UPDATE email_jobs
      SET status = 'sent',
          resend_email_id = ?,
          sent_at = NOW(),
          last_error = NULL,
-         locked_at = NULL
+         locked_at = NULL,
+         lock_token = NULL
      WHERE id = ?
-       AND status = 'processing'`,
-    [resendEmailId, jobId]
+       AND status = 'processing'
+       AND lock_token = ?`,
+    [resendEmailId, jobId, lockToken]
   );
-}
 
+  return result.affectedRows > 0;
+}
 export async function scheduleEmailJobRetry(
   connection: PoolConnection,
   jobId: number,
   attempts: number,
-  errorMessage: string
-): Promise<void> {
+  errorMessage: string,
+  lockToken: string
+): Promise<boolean> {
   const retryDelays = [1, 5, 15, 60];
 
   if (attempts > retryDelays.length) {
-    await connection.execute(
+    const [result] = await connection.execute<ResultSetHeader>(
       `UPDATE email_jobs
        SET status = 'failed',
            locked_at = NULL,
+           lock_token = NULL,
            next_retry_at = NULL,
            last_error = ?
        WHERE id = ?
-         AND status = 'processing'`,
-      [errorMessage, jobId]
+         AND status = 'processing'
+         AND lock_token = ?`,
+      [errorMessage, jobId, lockToken]
     );
 
-    return;
+    return result.affectedRows > 0;
   }
 
   const delayMinutes = retryDelays[attempts - 1];
 
-  await connection.execute(
+  const [result] = await connection.execute<ResultSetHeader>(
     `UPDATE email_jobs
      SET status = 'pending',
          locked_at = NULL,
+         lock_token = NULL,
          next_retry_at = DATE_ADD(NOW(), INTERVAL ? MINUTE),
          last_error = ?
      WHERE id = ?
-       AND status = 'processing'`,
-    [delayMinutes, errorMessage, jobId]
+       AND status = 'processing'
+       AND lock_token = ?`,
+    [delayMinutes, errorMessage, jobId, lockToken]
   );
+
+  return result.affectedRows > 0;
 }
 
 export async function markEmailJobAsFailed(
   connection: PoolConnection,
   jobId: number,
-  errorMessage: string
-): Promise<void> {
-  await connection.execute(
+  errorMessage: string,
+  lockToken: string
+): Promise<boolean> {
+  const [result] = await connection.execute<ResultSetHeader>(
     `UPDATE email_jobs
      SET status = 'failed',
          locked_at = NULL,
+         lock_token = NULL,
          next_retry_at = NULL,
          last_error = ?
      WHERE id = ?
-       AND status = 'processing'`,
-    [errorMessage, jobId]
+       AND status = 'processing'
+       AND lock_token = ?`,
+    [errorMessage, jobId, lockToken]
   );
+
+  return result.affectedRows > 0;
 }
+
 
 export async function recoverStuckEmailJobs(
   connection: PoolConnection
 ): Promise<number> {
+  const [jobs] = await connection.query<RowDataPacket[]>(
+    `SELECT id
+     FROM email_jobs
+     WHERE status = 'processing'
+       AND locked_at < DATE_SUB(NOW(), INTERVAL 10 MINUTE)
+     ORDER BY locked_at ASC
+     LIMIT 50
+     FOR UPDATE SKIP LOCKED`
+  );
+
+  if (jobs.length === 0) {
+    return 0;
+  }
+
+  const ids = jobs.map((job) => job.id);
+  const placeholders = ids.map(() => "?").join(", ");
+
   const [result] = await connection.execute<ResultSetHeader>(
     `UPDATE email_jobs
      SET status = 'pending',
          locked_at = NULL,
+         lock_token = NULL,
          next_retry_at = NOW(),
          last_error = 'Recovered after worker timeout'
-     WHERE status = 'processing'
-       AND locked_at < DATE_SUB(NOW(), INTERVAL 10 MINUTE)`
+     WHERE id IN (${placeholders})
+       AND status = 'processing'`,
+    ids
   );
 
   return result.affectedRows;
 }
 
+
 export async function refreshEmailJobLock(
   connection: PoolConnection,
-  jobId: number
-): Promise<void> {
-  await connection.execute(
+  jobId: number,
+  lockToken: string
+): Promise<boolean> {
+  const [result] = await connection.execute<ResultSetHeader>(
     `UPDATE email_jobs
      SET locked_at = NOW()
      WHERE id = ?
-       AND status = 'processing'`,
-    [jobId]
+       AND status = 'processing'
+       AND lock_token = ?`,
+    [jobId, lockToken]
   );
+
+  return result.affectedRows > 0;
 }

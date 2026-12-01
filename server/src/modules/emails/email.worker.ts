@@ -50,13 +50,20 @@ export async function recoverEmailJobs(): Promise<void> {
   const connection = await db.getConnection();
 
   try {
+    await connection.beginTransaction();
+
     const recoveredCount = await recoverStuckEmailJobs(connection);
+
+    await connection.commit();
 
     if (recoveredCount > 0) {
       console.log(
         `Recovered ${recoveredCount} stuck email job(s)`
       );
     }
+  } catch (error) {
+    await connection.rollback();
+    throw error;
   } finally {
     connection.release();
   }

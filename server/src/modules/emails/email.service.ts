@@ -12,12 +12,15 @@ import {
 } from "./email.repository.js";
 import { resend, RESEND_FROM_EMAIL } from "../../config/resend.js";
 
-
-function startEmailJobHeartbeat(jobId: number) {
+function startEmailJobHeartbeat(
+  jobId: number,
+  lockToken: string
+) {
   let heartbeatRunning = false;
+  let lockLost = false;
 
   const interval = setInterval(async () => {
-    if (heartbeatRunning) {
+    if (heartbeatRunning || lockLost) {
       return;
     }
 
@@ -28,7 +31,16 @@ function startEmailJobHeartbeat(jobId: number) {
     try {
       connection = await db.getConnection();
 
-      await refreshEmailJobLock(connection, jobId);
+      const refreshed = await refreshEmailJobLock(
+        connection,
+        jobId,
+        lockToken
+      );
+
+      if (!refreshed) {
+        lockLost = true;
+        console.error(`Lock lost for email job ${jobId}`);
+      }
     } catch (error) {
       console.error(
         `Failed to refresh lock for email job ${jobId}:`,
@@ -40,7 +52,10 @@ function startEmailJobHeartbeat(jobId: number) {
     }
   }, 3 * 60 * 1000);
 
-  return () => clearInterval(interval);
+  return {
+    stop: () => clearInterval(interval),
+    hasLostLock: () => lockLost,
+  };
 }
 export async function queueEmailService(
   connection: PoolConnection,
@@ -122,11 +137,23 @@ export async function processEmailJobService(
   let resendEmailId: string;
 
   // Start heartbeat while this job is being sent.
-  const stopHeartbeat = startEmailJobHeartbeat(job.id);
+if (!job.lock_token) {
+  throw new Error(`Email job ${job.id} has no ownership token.`);
+}
 
+const heartbeat = startEmailJobHeartbeat(
+  job.id,
+  job.lock_token
+);
   try {
     try {
       resendEmailId = await sendEmailJobService(job);
+      if (heartbeat.hasLostLock()) {
+  console.error(
+    `Email job ${job.id} was sent, but this worker lost ownership.`
+  );
+  return;
+}
     } catch (error) {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
@@ -135,18 +162,33 @@ export async function processEmailJobService(
 
       try {
         if (isRetryableEmailError(error)) {
-          await scheduleEmailJobRetry(
-            connection,
-            job.id,
-            job.attempts,
-            errorMessage
-          );
+        const updated = await scheduleEmailJobRetry(
+  connection,
+  job.id,
+  job.attempts,
+  errorMessage,
+  job.lock_token!
+);
+
+if (!updated) {
+  console.error(
+    `Email job ${job.id} retry was not scheduled because ownership was lost.`
+  );
+}
         } else {
-          await markEmailJobAsFailed(
-            connection,
-            job.id,
-            errorMessage
-          );
+          const updated = await markEmailJobAsFailed(
+  connection,
+  job.id,
+  errorMessage,
+  job.lock_token!
+);
+
+if (!updated) {
+  console.error(
+    `Email job ${job.id} was not marked as failed because ownership was lost.`
+  );
+}
+          
         }
       } finally {
         connection.release();
@@ -155,19 +197,26 @@ export async function processEmailJobService(
       return;
     }
   } finally {
-    // Stop heartbeat when the sending attempt finishes.
-    stopHeartbeat();
-  }
+  // Stop heartbeat when the sending attempt finishes.
+  heartbeat.stop();
+}
 
   // Email was accepted by Resend.
   const connection = await db.getConnection();
 
   try {
-    await markEmailJobAsSent(
-      connection,
-      job.id,
-      resendEmailId
-    );
+   const updated = await markEmailJobAsSent(
+  connection,
+  job.id,
+  resendEmailId,
+  job.lock_token!
+);
+
+if (!updated) {
+  console.error(
+    `Email job ${job.id} was not marked as sent because ownership was lost.`
+  );
+}
   } finally {
     connection.release();
   }

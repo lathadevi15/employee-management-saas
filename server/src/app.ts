@@ -1,17 +1,20 @@
-
 import express from "express";
 import cors from "cors";
 import authRoutes from "./modules/auth/auth.routes.js";
 import employeeRoutes from "./modules/employees/employee.routes.js";
 import departmentRoutes from "./modules/departments/department.routes.js";
 import projectRoutes from "./modules/projects/project.routes.js";
-import taskRoutes from "./modules/tasks/task.routes";
+import taskRoutes from "./modules/tasks/task.routes.js";
 import notificationRoutes from "./modules/notifications/notification.routes.js";
 
 
 const app = express();
 
 app.use(cors());
+
+// Mount Resend webhook routes before global JSON parsing so raw body is preserved.
+
+
 app.use(express.json());
 
 app.get("/api/health", (_req, res) => {
