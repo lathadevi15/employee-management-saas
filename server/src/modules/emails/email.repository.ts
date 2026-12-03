@@ -76,8 +76,8 @@ export async function claimPendingEmailJobs(
          OR next_retry_at <= NOW()
        )
      ORDER BY scheduled_at ASC, id ASC
-     LIMIT ?
-     FOR UPDATE SKIP LOCKED`,
+   LIMIT ?
+FOR UPDATE`,
     [limit]
   );
 
@@ -216,8 +216,8 @@ export async function recoverStuckEmailJobs(
      WHERE status = 'processing'
        AND locked_at < DATE_SUB(NOW(), INTERVAL 10 MINUTE)
      ORDER BY locked_at ASC
-     LIMIT 50
-     FOR UPDATE SKIP LOCKED`
+   LIMIT 50
+FOR UPDATE`
   );
 
   if (jobs.length === 0) {
