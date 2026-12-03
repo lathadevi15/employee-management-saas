@@ -15,6 +15,25 @@ import {
 import { createTaskSchema, updateTaskStatusSchema, updateTaskSchema  } from "./task.schema";
 import { RowDataPacket } from "mysql2/promise";
 import { createNotificationService } from "../notifications/notification.service";
+import { randomUUID } from "node:crypto";
+
+import {
+  queueEmailService,
+} from "../emails/email.service.js";
+
+import {
+  taskAssignedTemplate,
+} from "../emails/email.templates.js";
+
+import type {
+  TaskAssignedEmailData,
+} from "../emails/email.types.js";
+
+const CLIENT_URL: string = process.env.CLIENT_URL || (() => {
+  throw new Error("CLIENT_URL is missing from environment variables");
+})();
+
+const LOGO_URL = process.env.TEAMMATRIX_LOGO_URL || "";
 
 export interface TaskActor {
   userId: number;
@@ -143,6 +162,75 @@ export async function createTaskService(
       });
     }
 
+    // Queue task assignment email.
+if (
+  data.assignedTo !== null &&
+  data.assignedTo !== undefined &&
+  data.assignedTo !== actor.userId
+) {
+  const [emailDetails] = await connection.execute<RowDataPacket[]>(
+    `SELECT
+        assignee.id AS recipientId,
+        assignee.name AS recipientName,
+        assignee.email AS recipientEmail,
+        organization.name AS organizationName,
+        actor.name AS assignedBy,
+        project.name AS projectName
+     FROM users AS assignee
+     INNER JOIN organizations AS organization
+        ON organization.id = assignee.organization_id
+     INNER JOIN users AS actor
+        ON actor.id = ?
+        AND actor.organization_id = assignee.organization_id
+     LEFT JOIN projects AS project
+        ON project.id = ?
+        AND project.organization_id = assignee.organization_id
+     WHERE assignee.id = ?
+        AND assignee.organization_id = ?
+        AND assignee.status = 'active'
+     LIMIT 1`,
+    [
+      actor.userId,
+      data.projectId ?? null,
+      data.assignedTo,
+      actor.organizationId,
+    ]
+  );
+
+  if (emailDetails.length === 0) {
+    throw new Error("EMAIL_RECIPIENT_DETAILS_NOT_FOUND");
+  }
+
+  const recipient = emailDetails[0];
+
+  const emailData: TaskAssignedEmailData = {
+    organizationName: recipient.organizationName,
+    recipientName: recipient.recipientName,
+    appUrl: CLIENT_URL,
+    logoUrl: LOGO_URL,
+    taskTitle: data.title,
+    projectName: recipient.projectName,
+    priority: data.priority,
+    dueDate: data.dueDate
+      ? String(data.dueDate)
+      : null,
+    assignedBy: recipient.assignedBy,
+    taskUrl: `${CLIENT_URL}/tasks/${taskId}`,
+  };
+
+  const htmlContent = taskAssignedTemplate(emailData);
+
+  await queueEmailService(connection, {
+    organizationId: actor.organizationId,
+    userId: recipient.recipientId,
+    notificationId: null,
+    idempotencyKey: randomUUID(),
+    type: "task_assigned",
+    toEmail: recipient.recipientEmail,
+    subject: `New task assigned: ${data.title}`,
+    htmlContent,
+  });
+}
     await connection.commit();
 
     return { taskId };
