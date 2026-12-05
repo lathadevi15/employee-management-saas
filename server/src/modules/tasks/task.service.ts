@@ -27,7 +27,9 @@ import {
 
 import type {
   TaskAssignedEmailData,
+  TaskReassignedEmailData,
 } from "../emails/email.types.js";
+import { taskReassignedTemplate } from "../emails/email.templates.js";
 
 const CLIENT_URL: string = process.env.CLIENT_URL || (() => {
   throw new Error("CLIENT_URL is missing from environment variables");
@@ -594,7 +596,74 @@ export const updateTaskAssigneeService = async (
         entityId: taskId,
       });
     }
+// Queue reassignment email for the new assignee only.
+if (
+  assignedTo !== null &&
+  assignedTo !== actor.userId
+) {
+  const [emailDetails] = await connection.execute<RowDataPacket[]>(
+    `SELECT
+        assignee.id AS recipientId,
+        assignee.name AS recipientName,
+        assignee.email AS recipientEmail,
+        organization.name AS organizationName,
+        actor.name AS assignedBy,
+        project.name AS projectName
+     FROM users AS assignee
+     INNER JOIN organizations AS organization
+        ON organization.id = assignee.organization_id
+     INNER JOIN users AS actor
+        ON actor.id = ?
+        AND actor.organization_id = assignee.organization_id
+     LEFT JOIN projects AS project
+        ON project.id = ?
+        AND project.organization_id = assignee.organization_id
+     WHERE assignee.id = ?
+        AND assignee.organization_id = ?
+        AND assignee.status = 'active'
+     LIMIT 1`,
+    [
+      actor.userId,
+      task.project_id,
+      assignedTo,
+      actor.organizationId,
+    ]
+  );
 
+  if (emailDetails.length === 0) {
+    throw new Error("EMAIL_RECIPIENT_DETAILS_NOT_FOUND");
+  }
+
+  const recipient = emailDetails[0];
+
+const emailData: TaskReassignedEmailData = {
+  organizationName: recipient.organizationName,
+  recipientName: recipient.recipientName,
+  appUrl: CLIENT_URL,
+  logoUrl: LOGO_URL,
+  taskTitle: task.title,
+  projectName: recipient.projectName,
+  priority: task.priority,
+  dueDate: task.due_date
+    ? String(task.due_date)
+    : null,
+  assignedBy: recipient.assignedBy,
+  taskUrl: `${CLIENT_URL}/tasks/${taskId}`,
+};
+
+const htmlContent = taskReassignedTemplate(emailData);
+
+await queueEmailService(connection, {
+  organizationId: actor.organizationId,
+  userId: recipient.recipientId,
+  notificationId: null,
+  idempotencyKey: randomUUID(),
+  type: "task_reassigned",
+  toEmail: recipient.recipientEmail,
+  subject: `Task reassigned to you: ${task.title}`,
+  htmlContent,
+});
+}
     await connection.commit();
 
     return {
