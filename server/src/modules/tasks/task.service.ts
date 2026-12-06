@@ -23,13 +23,16 @@ import {
 
 import {
   taskAssignedTemplate,
+  taskReassignedTemplate,
+  taskCompletedTemplate,
 } from "../emails/email.templates.js";
 
 import type {
   TaskAssignedEmailData,
   TaskReassignedEmailData,
+  TaskCompletedEmailData,
 } from "../emails/email.types.js";
-import { taskReassignedTemplate } from "../emails/email.templates.js";
+
 
 const CLIENT_URL: string = process.env.CLIENT_URL || (() => {
   throw new Error("CLIENT_URL is missing from environment variables");
@@ -792,12 +795,12 @@ export const updateTaskStatusService = async (
       ? `Task "${task.title}" has been completed.`
       : `The status of task "${task.title}" has been updated to ${newStatus.replace(/_/g, " ")}.`;
 
-    // Create notifications, excluding the actor
-    for (const recipientId of recipients) {
-      if (recipientId === actor.userId) {
-        continue;
-      }
+    const eligibleRecipientIds = Array.from(recipients).filter(
+      (recipientId) => recipientId !== actor.userId
+    );
 
+    // Create notifications, excluding the actor
+    for (const recipientId of eligibleRecipientIds) {
       await createNotificationService(connection, {
         organizationId: actor.organizationId,
         userId: recipientId,
@@ -808,6 +811,67 @@ export const updateTaskStatusService = async (
         entityType: "task",
         entityId: taskId,
       });
+    }
+
+    // Queue task completion emails for eligible active recipients.
+    if (isCompleted && eligibleRecipientIds.length > 0) {
+      const [emailDetails] = await connection.query<RowDataPacket[]>(
+        `SELECT
+            recipient.id AS recipientId,
+            recipient.name AS recipientName,
+            recipient.email AS recipientEmail,
+            organization.name AS organizationName,
+            actor.name AS completedBy,
+            project.name AS projectName
+         FROM users AS recipient
+         INNER JOIN organizations AS organization
+            ON organization.id = recipient.organization_id
+         INNER JOIN users AS actor
+            ON actor.id = ?
+            AND actor.organization_id = recipient.organization_id
+         LEFT JOIN projects AS project
+            ON project.id = ?
+            AND project.organization_id = recipient.organization_id
+         WHERE recipient.id IN (?)
+            AND recipient.organization_id = ?
+            AND recipient.status = 'active'`,
+        [
+          actor.userId,
+          task.project_id,
+          eligibleRecipientIds,
+          actor.organizationId,
+        ]
+      );
+
+      for (const recipient of emailDetails) {
+        if (!recipient.recipientEmail) {
+          continue;
+        }
+
+        const emailData: TaskCompletedEmailData = {
+          organizationName: recipient.organizationName,
+          recipientName: recipient.recipientName,
+          appUrl: CLIENT_URL,
+          logoUrl: LOGO_URL,
+          taskTitle: task.title,
+          projectName: recipient.projectName ?? null,
+          completedBy: recipient.completedBy,
+          taskUrl: `${CLIENT_URL}/tasks/${taskId}`,
+        };
+
+        const htmlContent = taskCompletedTemplate(emailData);
+
+        await queueEmailService(connection, {
+          organizationId: actor.organizationId,
+          userId: recipient.recipientId,
+          notificationId: null,
+          idempotencyKey: randomUUID(),
+          type: "task_completed",
+          toEmail: recipient.recipientEmail,
+          subject: `Task completed: ${task.title}`,
+          htmlContent,
+        });
+      }
     }
 
     await connection.commit();
