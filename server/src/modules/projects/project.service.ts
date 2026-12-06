@@ -9,8 +9,18 @@ import {
   findAvailableProjectMembers, addProjectMembers, removeProjectMember, findProjectsByEmployee,
   updateProject ,deleteProject
 } from "./project.repository.js";
-import { RowDataPacket } from "mysql2/promise";
+import { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { createNotificationService } from "../notifications/notification.service.js";
+import { randomUUID } from "node:crypto";
+import { queueEmailService } from "../emails/email.service.js";
+import { projectInvitationTemplate } from "../emails/email.templates.js";
+import type { ProjectInvitationEmailData } from "../emails/email.types.js";
+
+const CLIENT_URL: string = process.env.CLIENT_URL || (() => {
+  throw new Error("CLIENT_URL is missing from environment variables");
+})();
+
+const LOGO_URL = process.env.TEAMMATRIX_LOGO_URL || "";
 
 interface ProjectActor {
   userId: number;
@@ -22,6 +32,85 @@ interface ProjectActor {
 // 2 = organization_admin, 3 = manager.
 const ORGANIZATION_ADMIN_ROLE_ID = 2;
 const MANAGER_ROLE_ID = 3;
+
+async function sendManagerProjectInvitation(
+  connection: PoolConnection,
+  actor: ProjectActor,
+  projectId: number,
+  projectName: string,
+  managerId: number
+): Promise<void> {
+  if (managerId === actor.userId) {
+    return;
+  }
+
+  await createNotificationService(connection, {
+    organizationId: actor.organizationId,
+    userId: managerId,
+    actorId: actor.userId,
+    type: "project_invitation",
+    title: "Added to a project",
+    message: `You have been added to the project "${projectName}".`,
+    entityType: "project",
+    entityId: projectId,
+  });
+
+  const [emailDetails] = await connection.execute<RowDataPacket[]>(
+    `SELECT
+        recipient.id AS recipientId,
+        recipient.name AS recipientName,
+        recipient.email AS recipientEmail,
+        organization.name AS organizationName,
+        project.name AS projectName,
+        actor.name AS invitedBy
+     FROM users AS recipient
+     INNER JOIN roles AS role
+        ON role.id = recipient.role_id
+     INNER JOIN organizations AS organization
+        ON organization.id = recipient.organization_id
+     INNER JOIN projects AS project
+        ON project.id = ?
+        AND project.organization_id = recipient.organization_id
+     INNER JOIN users AS actor
+        ON actor.id = ?
+        AND actor.organization_id = recipient.organization_id
+     WHERE recipient.id = ?
+        AND recipient.organization_id = ?
+        AND recipient.status = 'active'
+        AND role.name = 'manager'
+     LIMIT 1`,
+    [projectId, actor.userId, managerId, actor.organizationId]
+  );
+
+  if (emailDetails.length === 0 || !emailDetails[0].recipientEmail) {
+    throw new Error("EMAIL_RECIPIENT_DETAILS_NOT_FOUND");
+  }
+
+  const recipient = emailDetails[0];
+
+  const emailData: ProjectInvitationEmailData = {
+    organizationName: recipient.organizationName,
+    recipientName: recipient.recipientName,
+    appUrl: CLIENT_URL,
+    logoUrl: LOGO_URL,
+    projectName: recipient.projectName,
+    invitedBy: recipient.invitedBy,
+    projectUrl: `${CLIENT_URL}/projects/${projectId}`,
+  };
+
+  const htmlContent = projectInvitationTemplate(emailData);
+
+  await queueEmailService(connection, {
+    organizationId: actor.organizationId,
+    userId: recipient.recipientId,
+    notificationId: null,
+    idempotencyKey: randomUUID(),
+    type: "project_invitation",
+    toEmail: recipient.recipientEmail,
+    subject: `You've been added to a project: ${recipient.projectName}`,
+    htmlContent,
+  });
+}
 
 export async function createProjectService(
   actor: ProjectActor,
@@ -103,6 +192,20 @@ export async function createProjectService(
 
     if (!project) {
       throw new Error("PROJECT_CREATION_FAILED");
+    }
+
+    // Notify and email the assigned manager when an admin creates the project.
+    if (
+      actor.roleId === ORGANIZATION_ADMIN_ROLE_ID &&
+      managerId !== actor.userId
+    ) {
+      await sendManagerProjectInvitation(
+        connection,
+        actor,
+        projectId,
+        project.name,
+        managerId
+      );
     }
 
     await connection.commit();
@@ -401,12 +504,12 @@ export async function addProjectMembersService(
     // Add project members
     await addProjectMembers(connection, projectId, userIds);
 
-    // Create an invitation notification for each new member
-    for (const userId of userIds) {
-      if (userId === actor.userId) {
-        continue;
-      }
+    const eligibleUserIds = userIds.filter(
+      (userId) => userId !== actor.userId
+    );
 
+    // Create an invitation notification for each new member
+    for (const userId of eligibleUserIds) {
       await createNotificationService(connection, {
         organizationId: actor.organizationId,
         userId,
@@ -417,6 +520,65 @@ export async function addProjectMembersService(
         entityType: "project",
         entityId: projectId,
       });
+    }
+
+    // Queue project invitation emails for eligible active new members.
+    if (eligibleUserIds.length > 0) {
+      const [emailDetails] = await connection.query<RowDataPacket[]>(
+        `SELECT
+            recipient.id AS recipientId,
+            recipient.name AS recipientName,
+            recipient.email AS recipientEmail,
+            organization.name AS organizationName,
+            project.name AS projectName,
+            actor.name AS invitedBy
+         FROM users AS recipient
+         INNER JOIN organizations AS organization
+            ON organization.id = recipient.organization_id
+         INNER JOIN projects AS project
+            ON project.id = ?
+            AND project.organization_id = recipient.organization_id
+         INNER JOIN users AS actor
+            ON actor.id = ?
+            AND actor.organization_id = recipient.organization_id
+         WHERE recipient.id IN (?)
+            AND recipient.organization_id = ?
+            AND recipient.status = 'active'`,
+        [projectId, actor.userId, eligibleUserIds, actor.organizationId]
+      );
+
+      if (emailDetails.length !== eligibleUserIds.length) {
+        throw new Error("EMAIL_RECIPIENT_DETAILS_NOT_FOUND");
+      }
+
+      for (const recipient of emailDetails) {
+        if (!recipient.recipientEmail) {
+          throw new Error("EMAIL_RECIPIENT_DETAILS_NOT_FOUND");
+        }
+
+        const emailData: ProjectInvitationEmailData = {
+          organizationName: recipient.organizationName,
+          recipientName: recipient.recipientName,
+          appUrl: CLIENT_URL,
+          logoUrl: LOGO_URL,
+          projectName: recipient.projectName,
+          invitedBy: recipient.invitedBy,
+          projectUrl: `${CLIENT_URL}/projects/${projectId}`,
+        };
+
+        const htmlContent = projectInvitationTemplate(emailData);
+
+        await queueEmailService(connection, {
+          organizationId: actor.organizationId,
+          userId: recipient.recipientId,
+          notificationId: null,
+          idempotencyKey: randomUUID(),
+          type: "project_invitation",
+          toEmail: recipient.recipientEmail,
+          subject: `You've been added to a project: ${recipient.projectName}`,
+          htmlContent,
+        });
+      }
     }
 
     await connection.commit();
@@ -619,17 +781,36 @@ export async function updateProjectService(
     );
 
     // Keep the assigned project manager in project_members.
+    let invitedNewManagerId: number | null = null;
+
     if (
       actor.roleId === ORGANIZATION_ADMIN_ROLE_ID &&
       data.managerId !== undefined &&
       data.managerId !== project.manager_id
     ) {
+      const [existingMemberRows] = await connection.execute<RowDataPacket[]>(
+        `SELECT id
+         FROM project_members
+         WHERE project_id = ?
+           AND user_id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [projectId, data.managerId]
+      );
+
       await connection.execute(
         `INSERT INTO project_members (project_id, user_id)
          VALUES (?, ?)
          ON DUPLICATE KEY UPDATE user_id = VALUES(user_id)`,
         [projectId, data.managerId]
       );
+
+      if (
+        existingMemberRows.length === 0 &&
+        data.managerId !== actor.userId
+      ) {
+        invitedNewManagerId = data.managerId;
+      }
     }
 
     const updatedProject = await findProjectById(
@@ -679,6 +860,18 @@ export async function updateProjectService(
         entityType: "project",
         entityId: projectId,
       });
+    }
+
+    // Send project invitation notification and email only if the new manager
+    // became a project member through this reassignment.
+    if (invitedNewManagerId !== null) {
+      await sendManagerProjectInvitation(
+        connection,
+        actor,
+        projectId,
+        updatedProject.name,
+        invitedNewManagerId
+      );
     }
 
     await connection.commit();
