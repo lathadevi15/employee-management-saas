@@ -76,8 +76,8 @@ export async function claimPendingEmailJobs(
          OR next_retry_at <= NOW()
        )
      ORDER BY scheduled_at ASC, id ASC
-   LIMIT ?
-FOR UPDATE`,
+LIMIT ?
+FOR UPDATE SKIP LOCKED`,
     [limit]
   );
 
@@ -207,25 +207,33 @@ export async function markEmailJobAsFailed(
 }
 
 
+
 export async function recoverStuckEmailJobs(
   connection: PoolConnection
 ): Promise<number> {
   const [jobs] = await connection.query<RowDataPacket[]>(
-    `SELECT id
+    `SELECT id, lock_token
      FROM email_jobs
      WHERE status = 'processing'
+       AND locked_at IS NOT NULL
        AND locked_at < DATE_SUB(NOW(), INTERVAL 10 MINUTE)
      ORDER BY locked_at ASC
-   LIMIT 50
-FOR UPDATE`
+     LIMIT 50
+     FOR UPDATE SKIP LOCKED`
   );
 
   if (jobs.length === 0) {
     return 0;
   }
 
-  const ids = jobs.map((job) => job.id);
-  const placeholders = ids.map(() => "?").join(", ");
+  const conditions = jobs
+    .map(() => "(id = ? AND lock_token = ?)")
+    .join(" OR ");
+
+  const params = jobs.flatMap((job) => [
+    job.id,
+    job.lock_token,
+  ]);
 
   const [result] = await connection.execute<ResultSetHeader>(
     `UPDATE email_jobs
@@ -234,14 +242,14 @@ FOR UPDATE`
          lock_token = NULL,
          next_retry_at = NOW(),
          last_error = 'Recovered after worker timeout'
-     WHERE id IN (${placeholders})
-       AND status = 'processing'`,
-    ids
+     WHERE (${conditions})
+       AND status = 'processing'
+       AND locked_at < DATE_SUB(NOW(), INTERVAL 10 MINUTE)`,
+    params
   );
 
   return result.affectedRows;
 }
-
 
 export async function refreshEmailJobLock(
   connection: PoolConnection,

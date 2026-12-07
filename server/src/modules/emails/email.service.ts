@@ -131,64 +131,67 @@ export function isRetryableEmailError(error: unknown): boolean {
 
 
 
+
 export async function processEmailJobService(
   job: EmailJob
 ): Promise<void> {
-  let resendEmailId: string;
+  if (!job.lock_token) {
+    throw new Error(`Email job ${job.id} has no ownership token.`);
+  }
 
-  // Start heartbeat while this job is being sent.
-if (!job.lock_token) {
-  throw new Error(`Email job ${job.id} has no ownership token.`);
-}
+  const lockToken = job.lock_token;
 
-const heartbeat = startEmailJobHeartbeat(
-  job.id,
-  job.lock_token
-);
+  // Keep the heartbeat active throughout the entire processing attempt.
+  const heartbeat = startEmailJobHeartbeat(job.id, lockToken);
+
   try {
+    let resendEmailId: string;
+
+    // Step 1: Send the email through Resend.
     try {
       resendEmailId = await sendEmailJobService(job);
-      if (heartbeat.hasLostLock()) {
-  console.error(
-    `Email job ${job.id} was sent, but this worker lost ownership.`
-  );
-  return;
-}
     } catch (error) {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
 
+      // Step 2: Handle sending failures while heartbeat is active.
       const connection = await db.getConnection();
 
       try {
-        if (isRetryableEmailError(error)) {
-        const updated = await scheduleEmailJobRetry(
-  connection,
-  job.id,
-  job.attempts,
-  errorMessage,
-  job.lock_token!
-);
+        if (heartbeat.hasLostLock()) {
+          console.error(
+            `Email job ${job.id} failure was not recorded because ownership was lost.`
+          );
+          return;
+        }
 
-if (!updated) {
-  console.error(
-    `Email job ${job.id} retry was not scheduled because ownership was lost.`
-  );
-}
+        if (isRetryableEmailError(error)) {
+          const updated = await scheduleEmailJobRetry(
+            connection,
+            job.id,
+            job.attempts,
+            errorMessage,
+            lockToken
+          );
+
+          if (!updated) {
+            console.error(
+              `Email job ${job.id} retry was not scheduled because ownership was lost.`
+            );
+          }
         } else {
           const updated = await markEmailJobAsFailed(
-  connection,
-  job.id,
-  errorMessage,
-  job.lock_token!
-);
+            connection,
+            job.id,
+            errorMessage,
+            lockToken
+          );
 
-if (!updated) {
-  console.error(
-    `Email job ${job.id} was not marked as failed because ownership was lost.`
-  );
-}
-          
+          if (!updated) {
+            console.error(
+              `Email job ${job.id} was not marked as failed because ownership was lost.`
+            );
+          }
         }
       } finally {
         connection.release();
@@ -196,28 +199,37 @@ if (!updated) {
 
       return;
     }
+
+    // Step 3: Confirm that this worker still owns the job.
+    if (heartbeat.hasLostLock()) {
+      console.error(
+        `Email job ${job.id} was sent, but this worker lost ownership.`
+      );
+      return;
+    }
+
+    // Step 4: Persist the successful Resend response.
+    // Heartbeat remains active during this database operation.
+    const connection = await db.getConnection();
+
+    try {
+      const updated = await markEmailJobAsSent(
+        connection,
+        job.id,
+        resendEmailId,
+        lockToken
+      );
+
+      if (!updated) {
+        console.error(
+          `Email job ${job.id} was not marked as sent because ownership was lost.`
+        );
+      }
+    } finally {
+      connection.release();
+    }
   } finally {
-  // Stop heartbeat when the sending attempt finishes.
-  heartbeat.stop();
-}
-
-  // Email was accepted by Resend.
-  const connection = await db.getConnection();
-
-  try {
-   const updated = await markEmailJobAsSent(
-  connection,
-  job.id,
-  resendEmailId,
-  job.lock_token!
-);
-
-if (!updated) {
-  console.error(
-    `Email job ${job.id} was not marked as sent because ownership was lost.`
-  );
-}
-  } finally {
-    connection.release();
+    // Stop heartbeat only after the entire processing attempt finishes.
+    heartbeat.stop();
   }
 }
