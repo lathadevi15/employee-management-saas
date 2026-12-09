@@ -28,7 +28,7 @@ export async function getNotificationsService(
 ) {
   const validatedQuery = getNotificationsSchema.parse(query);
 
-  const { page, limit } = validatedQuery;
+  const { page, limit, filter } = validatedQuery;
   const offset = (page - 1) * limit;
 
   const connection = await db.getConnection();
@@ -36,13 +36,14 @@ export async function getNotificationsService(
   try {
     // Fetch notifications and counts for this user.
     const [notifications, counts] = await Promise.all([
-      findNotificationsByUser(
-        connection,
-        actor.organizationId,
-        actor.userId,
-        limit,
-        offset
-      ),
+    findNotificationsByUser(
+  connection,
+  actor.organizationId,
+  actor.userId,
+  limit,
+  offset,
+  filter
+),
 
       getNotificationCounts(
         connection,

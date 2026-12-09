@@ -14,8 +14,12 @@ import {
   deleteNotification,
 } from "./services/notification-api";
 
-import type { Notification } from "./notification-types";
+import type {
+  Notification,
+  NotificationsResponse,
+} from "./notification-types";
 import { useAuth } from "@/features/auth/AuthContext";
+export type NotificationFilter = "all" | "unread" | "read";
 
 interface NotificationContextType {
   notifications: Notification[];
@@ -26,6 +30,11 @@ interface NotificationContextType {
   markAllAsRead: () => Promise<void>;
   removeNotification: (notificationId: number) => Promise<void>;
   refreshNotifications: () => Promise<void>;
+  pagination: NotificationsResponse["pagination"];
+  filter: NotificationFilter;
+setFilter: (filter: NotificationFilter) => void;
+setCurrentPage: (page: number) => void;
+  
 }
 
 const NotificationContext =
@@ -40,26 +49,59 @@ export function NotificationProvider({
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [pagination, setPagination] = useState<
+  NotificationsResponse["pagination"]
+>({
+  page: 1,
+  limit: 20,
+  total: 0,
+  totalPages: 0,
+});
+
+const [unreadCount, setUnreadCount] = useState(0);
+const [filter, setFilterState] = useState<NotificationFilter>("all");
+
+const [currentPage, setCurrentPage] = useState(1);
+const setFilter = (newFilter: NotificationFilter) => {
+  setFilterState(newFilter);
+  setCurrentPage(1);
+};
 
   const fetchNotifications = useCallback(async () => {
-    try {
-      setError(null);
+  try {
+    setError(null);
 
-      const data = await getNotifications();
-      setNotifications(data);
-    } catch (err) {
-      console.error("Failed to fetch notifications:", err);
-      setError("Unable to load notifications");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    const data: NotificationsResponse = await getNotifications(
+      currentPage,
+      pagination.limit,
+      filter
+    );
+
+    setNotifications(data.notifications);
+    setPagination(data.pagination);
+    setUnreadCount(data.unreadCount);
+  } catch (err) {
+    console.error("Failed to fetch notifications:", err);
+    setError("Unable to load notifications");
+  } finally {
+    setLoading(false);
+  }
+}, [currentPage, pagination.limit, filter]);
 
 useEffect(() => {
   if (loadingUser) return;
 
   if (!isAuthenticated) {
     setNotifications([]);
+    setUnreadCount(0);
+    setPagination({
+      page: 1,
+      limit: 20,
+      total: 0,
+      totalPages: 0,
+    });
+    setCurrentPage(1);
+    setFilterState("all");
     setLoading(false);
     setError(null);
     return;
@@ -68,61 +110,95 @@ useEffect(() => {
   setLoading(true);
   fetchNotifications();
 }, [isAuthenticated, loadingUser, fetchNotifications]);
+
   const markAsRead = async (notificationId: number) => {
-    await markNotificationAsRead(notificationId);
+  const target = notifications.find(
+    (notification) => notification.id === notificationId
+  );
 
-    setNotifications((previous) =>
-      previous.map((notification) =>
-        notification.id === notificationId
-          ? {
-              ...notification,
-              is_read: true,
-              read_at: new Date().toISOString(),
-            }
-          : notification
-      )
-    );
-  };
+  // Avoid unnecessary API requests if already read.
+  if (
+    !target ||
+    target.is_read === true ||
+    target.is_read === 1
+  ) {
+    return;
+  }
 
-  const markAllAsRead = async () => {
-    await markAllNotificationsAsRead();
+  await markNotificationAsRead(notificationId);
 
-    setNotifications((previous) =>
-      previous.map((notification) => ({
-        ...notification,
-        is_read: true,
-        read_at: notification.read_at ?? new Date().toISOString(),
-      }))
-    );
-  };
+  // Update notification state immediately.
+  setNotifications((previous) =>
+    previous.map((notification) =>
+      notification.id === notificationId
+        ? {
+            ...notification,
+            is_read: true,
+            read_at: new Date().toISOString(),
+          }
+        : notification
+    )
+  );
 
-  const removeNotification = async (notificationId: number) => {
-    await deleteNotification(notificationId);
+  // Update the shared unread count immediately.
+  setUnreadCount((previous) => Math.max(0, previous - 1));
+};
 
-    setNotifications((previous) =>
-      previous.filter(
-        (notification) => notification.id !== notificationId
-      )
-    );
-  };
+ const markAllAsRead = async () => {
+  await markAllNotificationsAsRead();
 
-  const unreadCount = notifications.filter(
-    (notification) =>
-      notification.is_read === false || notification.is_read === 0
-  ).length;
+  setUnreadCount(0);
+
+  setNotifications((previous) =>
+    previous.map((notification) => ({
+      ...notification,
+      is_read: true,
+      read_at: notification.read_at ?? new Date().toISOString(),
+    }))
+  );
+};
+const removeNotification = async (notificationId: number) => {
+  const target = notifications.find(
+    (notification) => notification.id === notificationId
+  );
+
+  await deleteNotification(notificationId);
+
+  if (
+    target &&
+    (target.is_read === false || target.is_read === 0)
+  ) {
+    setUnreadCount((previous) => Math.max(0, previous - 1));
+  }
+
+  setNotifications((previous) =>
+    previous.filter(
+      (notification) => notification.id !== notificationId
+    )
+  );
+
+  setPagination((previous) => ({
+    ...previous,
+    total: Math.max(0, previous.total - 1),
+  }));
+};
 
   return (
     <NotificationContext.Provider
-      value={{
-        notifications,
-        unreadCount,
-        loading,
-        error,
-        markAsRead,
-        markAllAsRead,
-        removeNotification,
-        refreshNotifications: fetchNotifications,
-      }}
+value={{
+  notifications,
+  unreadCount,
+  pagination,
+  loading,
+  error,
+  markAsRead,
+  markAllAsRead,
+  removeNotification,
+  refreshNotifications: fetchNotifications,
+  filter,
+setFilter,
+setCurrentPage,
+}}
     >
       {children}
     </NotificationContext.Provider>

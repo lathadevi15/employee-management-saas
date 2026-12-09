@@ -1,4 +1,3 @@
-
 import { z } from "zod";
 
 export const getNotificationsSchema = z.object({
@@ -14,6 +13,8 @@ export const getNotificationsSchema = z.object({
     .min(1)
     .max(100)
     .default(20),
+
+  filter: z.enum(["all", "unread", "read"]).default("all"),
 });
 
 export type GetNotificationsQuery = z.infer<

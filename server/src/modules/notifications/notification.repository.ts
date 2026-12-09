@@ -51,14 +51,24 @@ export async function createNotification(
   return result.insertId;
 }
 
-// Fetch notifications for a specific user.
+// Fetch filtered notifications for a specific user.
 export async function findNotificationsByUser(
   connection: PoolConnection,
   organizationId: number,
   userId: number,
   limit: number,
-  offset: number
+  offset: number,
+  filter: "all" | "unread" | "read"
 ): Promise<NotificationDbRow[]> {
+
+  let readCondition = "";
+
+  if (filter === "unread") {
+    readCondition = "AND is_read = 0";
+  } else if (filter === "read") {
+    readCondition = "AND is_read = 1";
+  }
+
   const [rows] = await connection.execute<NotificationDbRow[]>(
     `SELECT
       id,
@@ -76,6 +86,7 @@ export async function findNotificationsByUser(
     FROM notifications
     WHERE organization_id = ?
       AND user_id = ?
+      ${readCondition}
     ORDER BY created_at DESC, id DESC
     LIMIT ? OFFSET ?`,
     [organizationId, userId, limit, offset]
@@ -83,7 +94,6 @@ export async function findNotificationsByUser(
 
   return rows;
 }
-
 // Count total and unread notifications.
 export async function getNotificationCounts(
   connection: PoolConnection,

@@ -1,18 +1,23 @@
 
 import apiClient from "@/services/api-client";
-import type {
-  Notification,
-  NotificationsResponse,
-} from "../notification-types";
+import type { NotificationsResponse } from "../notification-types";
 
-
-
-export async function getNotifications(): Promise<Notification[]> {
+export async function getNotifications(
+  page: number = 1,
+  limit: number = 20,
+  filter: "all" | "unread" | "read" = "all"
+): Promise<NotificationsResponse> {
   const response = await apiClient.get<{
     notifications: NotificationsResponse;
-  }>("/notifications");
+  }>("/notifications", {
+    params: {
+      page,
+      limit,
+      filter,
+    },
+  });
 
-  return response.data.notifications.notifications;
+  return response.data.notifications;
 }
 
 
