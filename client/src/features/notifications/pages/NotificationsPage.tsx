@@ -17,7 +17,7 @@ import type { Notification } from "../notification-types";
 
 import { useState } from "react";
 
-type NotificationFilter = "all" | "unread" | "read";
+
 
 function getNotificationIcon(type: Notification["type"]) {
   switch (type) {
@@ -52,14 +52,18 @@ function formatNotificationTime(date: string) {
 
 export default function NotificationsPage() {
   const {
-    notifications,
-    unreadCount,
-    loading,
-    error,
-    markAsRead,
-    markAllAsRead,
-    removeNotification,
-  } = useNotifications();
+  notifications,
+  unreadCount,
+  loading,
+  error,
+  markAsRead,
+  markAllAsRead,
+  removeNotification,
+  pagination,
+  filter,
+  setFilter,
+  setCurrentPage,
+} = useNotifications();
 
   const navigate = useNavigate();
 
@@ -104,20 +108,11 @@ const handleOpenNotification = async (
   }
 };
 
-  const [filter, setFilter] = useState<NotificationFilter>("all");
+  
 
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const filteredNotifications = notifications.filter((notification) => {
-    const isRead =
-      notification.is_read === true ||
-      notification.is_read === 1;
-
-    if (filter === "unread") return !isRead;
-    if (filter === "read") return isRead;
-
-    return true;
-  });
+  
 
   const handleMarkAsRead = async (id: number) => {
     try {
@@ -228,7 +223,7 @@ const handleOpenNotification = async (
           <div className="p-12 text-center text-sm text-gray-500">
             Loading notifications...
           </div>
-        ) : filteredNotifications.length === 0 ? (
+        ) : notifications.length === 0 ? (
           <div className="flex flex-col items-center gap-3 p-12 text-center">
             <div className="flex h-14 w-14 items-center justify-center rounded-full bg-gray-100 text-gray-400">
               <Inbox size={26} />
@@ -243,7 +238,7 @@ const handleOpenNotification = async (
             </p>
           </div>
         ) : (
-          filteredNotifications.map((notification) => {
+          notifications.map((notification) => {
             const Icon = getNotificationIcon(notification.type);
 
             const isRead =
@@ -264,14 +259,14 @@ const handleOpenNotification = async (
 
                 {/* Content */}
                <button
-  type="button"
-  onClick={() => handleOpenNotification(notification)}
-  disabled={
-    notification.entity_id === null ||
-    notification.entity_type === null
-  }
-  className="min-w-0 flex-1 cursor-pointer text-left disabled:cursor-default"
->
+     type="button"
+     onClick={() => handleOpenNotification(notification)}
+     disabled={
+       notification.entity_id === null ||
+     notification.entity_type === null
+     }
+     className="min-w-0 flex-1 cursor-pointer text-left disabled:cursor-default"
+      >
                     
                   <div className="flex items-center gap-2">
                     <h3 className="text-sm font-semibold text-gray-900">
@@ -322,7 +317,47 @@ const handleOpenNotification = async (
           })
         )}
       </div>
+{pagination.totalPages > 0 && (
+  <div className="flex flex-wrap items-center justify-between gap-4">
+    <p className="text-sm text-gray-500">
+      Showing{" "}
+      {(pagination.page - 1) * pagination.limit + 1}
+      {" – "}
+      {Math.min(
+        pagination.page * pagination.limit,
+        pagination.total
+      )}
+      {" of "}
+      {pagination.total} notifications
+    </p>
 
+    <div className="flex items-center gap-3">
+      <button
+        type="button"
+        onClick={() => setCurrentPage(pagination.page - 1)}
+        disabled={pagination.page <= 1 || loading}
+        className="rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        Previous
+      </button>
+
+      <span className="text-sm text-gray-600">
+        Page {pagination.page} of {pagination.totalPages}
+      </span>
+
+      <button
+        type="button"
+        onClick={() => setCurrentPage(pagination.page + 1)}
+        disabled={
+          pagination.page >= pagination.totalPages || loading
+        }
+        className="rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        Next
+      </button>
+    </div>
+  </div>
+)}
     </div>
   );
 }

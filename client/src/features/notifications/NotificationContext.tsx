@@ -1,9 +1,9 @@
-
 import {
   createContext,
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -66,28 +66,45 @@ const setFilter = (newFilter: NotificationFilter) => {
   setFilterState(newFilter);
   setCurrentPage(1);
 };
+const isFetchingRef = useRef(false);
+  const fetchNotifications = useCallback(
+  async (silent = false) => {
+    if (isFetchingRef.current) return;
 
-  const fetchNotifications = useCallback(async () => {
-  try {
-    setError(null);
+    isFetchingRef.current = true;
 
-    const data: NotificationsResponse = await getNotifications(
-      currentPage,
-      pagination.limit,
-      filter
-    );
+    try {
+      setError(null);
 
-    setNotifications(data.notifications);
-    setPagination(data.pagination);
-    setUnreadCount(data.unreadCount);
-  } catch (err) {
-    console.error("Failed to fetch notifications:", err);
-    setError("Unable to load notifications");
-  } finally {
-    setLoading(false);
-  }
-}, [currentPage, pagination.limit, filter]);
+      if (!silent) {
+        setLoading(true);
+      }
 
+      const data: NotificationsResponse = await getNotifications(
+        currentPage,
+        pagination.limit,
+        filter
+      );
+
+      setNotifications(data.notifications);
+      setPagination(data.pagination);
+      setUnreadCount(data.unreadCount);
+    } catch (err) {
+      console.error("Failed to fetch notifications:", err);
+
+      if (!silent) {
+        setError("Unable to load notifications");
+      }
+    } finally {
+      isFetchingRef.current = false;
+
+      if (!silent) {
+        setLoading(false);
+      }
+    }
+  },
+  [currentPage, pagination.limit, filter]
+);
 useEffect(() => {
   if (loadingUser) return;
 
@@ -109,6 +126,20 @@ useEffect(() => {
 
   setLoading(true);
   fetchNotifications();
+}, [isAuthenticated, loadingUser, fetchNotifications]);
+
+useEffect(() => {
+  if (!isAuthenticated || loadingUser) return;
+
+  const intervalId = window.setInterval(() => {
+    if (document.visibilityState === "visible") {
+      void fetchNotifications(true);
+    }
+  }, 10000);
+
+  return () => {
+    window.clearInterval(intervalId);
+  };
 }, [isAuthenticated, loadingUser, fetchNotifications]);
 
   const markAsRead = async (notificationId: number) => {
