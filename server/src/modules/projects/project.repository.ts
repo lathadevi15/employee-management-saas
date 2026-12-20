@@ -88,8 +88,10 @@ export async function addProjectMember(
 export async function findProjectById(
   connection: PoolConnection,
   organizationId: number,
-  projectId: number
+  projectId: number,
+  forUpdate = false
 ): Promise<ProjectRow | null> {
+  const lockClause = forUpdate ? "\n     FOR UPDATE" : "";
   const [rows] = await connection.execute<ProjectRow[]>(
     `SELECT
       p.id,
@@ -112,7 +114,7 @@ export async function findProjectById(
        ON manager.id = p.manager_id
       AND manager.organization_id = p.organization_id
      WHERE p.id = ? AND p.organization_id = ?
-     LIMIT 1`,
+     LIMIT 1${lockClause}`,
     [projectId, organizationId]
   );
 

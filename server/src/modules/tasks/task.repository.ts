@@ -68,8 +68,10 @@ export interface TaskRow extends RowDataPacket {
 export async function findTaskById(
   connection: PoolConnection,
   organizationId: number,
-  taskId: number
+  taskId: number,
+  forUpdate = false
 ): Promise<TaskRow | null> {
+  const lockClause = forUpdate ? "\n    FOR UPDATE" : "";
   const [rows] = await connection.execute<TaskRow[]>(
     `SELECT
       t.id,
@@ -98,7 +100,7 @@ export async function findTaskById(
       ON creator.id = t.created_by
     WHERE t.id = ?
       AND t.organization_id = ?
-    LIMIT 1`,
+    LIMIT 1${lockClause}`,
     [taskId, organizationId]
   );
 

@@ -77,7 +77,7 @@ export interface UpdateEmployeeInput {
   name: string;
   email: string;
   phone?: string;
-  role: "manager" | "employee";
+  role?: "manager" | "employee";
   employeeCode: string;
   jobTitle?: string;
   departmentId?: number;
@@ -92,6 +92,38 @@ export async function updateEmployee(
   const response = await apiClient.put(
     `/employees/${userId}`,
     input
+  );
+
+  return response.data.data;
+}
+
+export interface ChangeEmployeeRoleResult {
+  id: number;
+  name: string;
+  role: "employee" | "manager";
+}
+
+interface ChangeEmployeeRoleResponse {
+  success: boolean;
+  message: string;
+  data: ChangeEmployeeRoleResult;
+}
+
+export async function changeEmployeeRole(
+  userId: number,
+  role: "employee" | "manager"
+): Promise<ChangeEmployeeRoleResult> {
+  const response = await apiClient.patch<ChangeEmployeeRoleResponse>(
+    `/employees/${userId}/role`,
+    { role }
+  );
+
+  return response.data.data;
+}
+
+export async function deactivateEmployee(userId: number) {
+  const response = await apiClient.patch(
+    `/employees/${userId}/deactivate`
   );
 
   return response.data.data;

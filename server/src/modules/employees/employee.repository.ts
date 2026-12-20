@@ -131,7 +131,7 @@ export async function findEmployeesByOrganization(
        ep.job_title AS jobTitle,
        ep.department_id AS departmentId,
        d.name AS department,
-       ep.joining_date AS joiningDate
+       DATE_FORMAT(ep.joining_date, '%Y-%m-%d') AS joiningDate
      FROM users u
      INNER JOIN employee_profiles ep
        ON ep.user_id = u.id
@@ -157,7 +157,6 @@ export async function updateEmployeeUser(
     name: string;
     email: string;
     phone?: string;
-    roleId: number;
     status: "active" | "inactive";
   }
 ) {
@@ -166,7 +165,7 @@ export async function updateEmployeeUser(
      SET name = ?,
          email = ?,
          phone = ?,
-         role_id = ?,status = ?,
+         status = ?,
          updated_at = CURRENT_TIMESTAMP
      WHERE id = ?
        AND organization_id = ?`,
@@ -174,7 +173,6 @@ export async function updateEmployeeUser(
       data.name,
       data.email,
       data.phone || null,
-      data.roleId,
       data.status,
       userId,
       organizationId,
@@ -192,30 +190,135 @@ export async function updateEmployeeProfile(
     employeeCode: string;
     jobTitle?: string;
     departmentId?: number;
-    joiningDate?: string;
+    joiningDate?: string | null;
   }
 ) {
+  const setClauses = [
+    "employee_code = ?",
+    "job_title = ?",
+    "department_id = ?",
+  ];
+  const params: Array<string | number | null> = [
+    data.employeeCode,
+    data.jobTitle || null,
+    data.departmentId ?? null,
+  ];
+
+  // Only update joining_date when explicitly provided; omitted means preserve existing date.
+  if (data.joiningDate !== undefined) {
+    setClauses.push("joining_date = ?");
+    params.push(data.joiningDate || null);
+  }
+
+  setClauses.push("updated_at = CURRENT_TIMESTAMP");
+  params.push(userId);
+
   const [result] = await connection.execute(
     `UPDATE employee_profiles
-     SET employee_code = ?,
-         job_title = ?,
-         department_id = ?,
-         joining_date = ?,
-         updated_at = CURRENT_TIMESTAMP
+     SET ${setClauses.join(",\n         ")}
      WHERE user_id = ?`,
-    [
-      data.employeeCode,
-      data.jobTitle || null,
-      data.departmentId ?? null,
-      data.joiningDate || null,
-      userId,
-    ]
+    params
   );
 
   return result;
 }
 
 
+
+export interface RoleChangeTargetRow extends RowDataPacket {
+  id: number;
+  name: string;
+  roleId: number;
+  roleName: "employee" | "manager";
+}
+
+export async function findEmployeeRoleChangeTargetForUpdate(
+  connection: PoolConnection,
+  userId: number,
+  organizationId: number
+): Promise<RoleChangeTargetRow | null> {
+  const [rows] = await connection.execute<RoleChangeTargetRow[]>(
+    `SELECT
+       u.id,
+       u.name,
+       u.role_id AS roleId,
+       r.name AS roleName
+     FROM users u
+     INNER JOIN employee_profiles ep ON ep.user_id = u.id
+     INNER JOIN roles r ON r.id = u.role_id
+     WHERE u.id = ?
+       AND u.organization_id = ?
+       AND r.name IN ('employee', 'manager')
+     FOR UPDATE`,
+    [userId, organizationId]
+  );
+
+  return rows.length > 0 ? rows[0] : null;
+}
+
+export async function updateEmployeeRole(
+  connection: PoolConnection,
+  userId: number,
+  organizationId: number,
+  roleId: number
+): Promise<ResultSetHeader> {
+  const [result] = await connection.execute<ResultSetHeader>(
+    `UPDATE users
+     SET role_id = ?,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?
+       AND organization_id = ?`,
+    [roleId, userId, organizationId]
+  );
+
+  return result;
+}
+
+export interface DeactivatableEmployeeRow extends RowDataPacket {
+  id: number;
+  name: string;
+  status: "active" | "inactive";
+}
+
+export async function findDeactivatableEmployeeForUpdate(
+  connection: PoolConnection,
+  userId: number,
+  organizationId: number
+): Promise<DeactivatableEmployeeRow | null> {
+  const [rows] = await connection.execute<DeactivatableEmployeeRow[]>(
+    `SELECT
+       u.id,
+       u.name,
+       u.status
+     FROM users u
+     INNER JOIN employee_profiles ep ON ep.user_id = u.id
+     INNER JOIN roles r ON r.id = u.role_id
+     WHERE u.id = ?
+       AND u.organization_id = ?
+       AND r.name IN ('employee', 'manager')
+     FOR UPDATE`,
+    [userId, organizationId]
+  );
+
+  return rows.length > 0 ? rows[0] : null;
+}
+
+export async function deactivateEmployeeUser(
+  connection: PoolConnection,
+  userId: number,
+  organizationId: number
+): Promise<ResultSetHeader> {
+  const [result] = await connection.execute<ResultSetHeader>(
+    `UPDATE users
+     SET status = 'inactive',
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = ?
+       AND organization_id = ?`,
+    [userId, organizationId]
+  );
+
+  return result;
+}
 
 export async function deleteEmployee(
   connection: PoolConnection,

@@ -46,7 +46,7 @@ export const updateEmployeeSchema = z.object({
     .regex(/^\d{10}$/, "Phone number must be exactly 10 digits")
     .optional()
     .or(z.literal("")),
-  role: z.enum(["manager", "employee"]),
+  role: z.enum(["manager", "employee"]).optional(),
   employeeCode: z
     .string()
     .trim()
@@ -63,6 +63,10 @@ export const updateEmployeeSchema = z.object({
     ),
     status: z.enum(["active", "inactive"]),
 });
+export const changeEmployeeRoleSchema = z.object({
+  role: z.enum(["employee", "manager"]),
+});
+
 export type CreateEmployeeRequest = z.infer<
   typeof createEmployeeSchema
 >;

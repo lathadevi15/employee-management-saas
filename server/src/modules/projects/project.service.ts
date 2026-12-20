@@ -7,10 +7,13 @@ import {
   findProjectById,
   findProjectsByOrganization ,findProjectMembers,
   findAvailableProjectMembers, addProjectMembers, removeProjectMember, findProjectsByEmployee,
-  updateProject ,deleteProject
+  updateProject ,deleteProject,
+  type ProjectRow,
 } from "./project.repository.js";
 import { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { createNotificationService } from "../notifications/notification.service.js";
+import { createAuditLogService } from "../audit-logs/audit-log.service.js";
+import type { AuditFieldChange } from "../audit-logs/audit-log.types.js";
 import { randomUUID } from "node:crypto";
 import { queueEmailService } from "../emails/email.service.js";
 import { projectInvitationTemplate } from "../emails/email.templates.js";
@@ -207,6 +210,56 @@ export async function createProjectService(
         managerId
       );
     }
+
+    // Record project creation in audit logs within the same transaction.
+    await createAuditLogService(connection, {
+      organizationId: actor.organizationId,
+      actorId: actor.userId,
+      action: "project.created",
+      entityType: "project",
+      entityId: projectId,
+      description: `Created project: ${project.name}`,
+      metadata: {
+        changes: {
+          name: {
+            old: null,
+            new: project.name,
+          },
+          description: {
+            old: null,
+            new: project.description ?? null,
+          },
+          clientName: {
+            old: null,
+            new: project.client_name ?? null,
+          },
+          startDate: {
+            old: null,
+            new: project.start_date ?? null,
+          },
+          deadline: {
+            old: null,
+            new: project.deadline ?? null,
+          },
+          status: {
+            old: null,
+            new: project.status,
+          },
+          priority: {
+            old: null,
+            new: project.priority,
+          },
+          budget: {
+            old: null,
+            new: data.budget ?? null,
+          },
+          managerId: {
+            old: null,
+            new: project.manager_id,
+          },
+        },
+      },
+    });
 
     await connection.commit();
 
@@ -457,7 +510,8 @@ export async function addProjectMembersService(
     const project = await findProjectById(
       connection,
       actor.organizationId,
-      projectId
+      projectId,
+      true
     );
 
     if (!project) {
@@ -473,8 +527,14 @@ export async function addProjectMembersService(
 
     const placeholders = userIds.map(() => "?").join(", ");
 
-    const [rows] = await connection.execute<RowDataPacket[]>(
-      `SELECT u.id
+    const [rows] = await connection.execute<
+      (RowDataPacket & {
+        id: number;
+        name: string;
+        role: string;
+      })[]
+    >(
+      `SELECT u.id, u.name, r.name AS role
        FROM users u
        INNER JOIN roles r ON r.id = u.role_id
        WHERE u.organization_id = ?
@@ -488,6 +548,17 @@ export async function addProjectMembersService(
     if (rows.length !== userIds.length) {
       throw new Error("INVALID_PROJECT_MEMBERS");
     }
+
+    const memberDetailsById = new Map(
+      rows.map((member) => [
+        Number(member.id),
+        {
+          id: Number(member.id),
+          name: member.name,
+          role: member.role,
+        },
+      ])
+    );
 
     const [existingRows] = await connection.execute<RowDataPacket[]>(
       `SELECT user_id
@@ -581,6 +652,39 @@ export async function addProjectMembersService(
       }
     }
 
+    // Record one project.member_added audit log per newly inserted member.
+    for (const userId of userIds) {
+      const member = memberDetailsById.get(userId);
+      if (!member) {
+        throw new Error("INVALID_PROJECT_MEMBERS");
+      }
+
+      await createAuditLogService(connection, {
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        action: "project.member_added",
+        entityType: "project",
+        entityId: projectId,
+        description: `Added ${member.name} to project: ${project.name}`,
+        metadata: {
+          changes: {
+            memberId: {
+              old: null,
+              new: member.id,
+            },
+            memberName: {
+              old: null,
+              new: member.name,
+            },
+            role: {
+              old: null,
+              new: member.role,
+            },
+          },
+        },
+      });
+    }
+
     await connection.commit();
 
     return { addedCount: userIds.length };
@@ -622,7 +726,8 @@ export async function removeProjectMemberService(
     const project = await findProjectById(
       connection,
       actor.organizationId,
-      projectId
+      projectId,
+      true
     );
 
     if (!project) {
@@ -682,6 +787,93 @@ if (targetRows.length === 0) {
 
 
 
+function normalizeNullableNumber(
+  value: string | number | null | undefined
+): number | null {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Compares existing and updated project fields and returns only changed entries.
+ */
+function buildProjectChanges(
+  existing: ProjectRow,
+  updated: {
+    name: string;
+    description: string | null;
+    clientName: string | null;
+    startDate: string | null;
+    deadline: string | null;
+    status: string;
+    priority: string;
+    budget: number | null;
+    managerId: number;
+  }
+): Record<string, AuditFieldChange> {
+  const comparisons: Array<{
+    field: string;
+    oldValue: string | number | null;
+    newValue: string | number | null;
+  }> = [
+    { field: "name", oldValue: existing.name, newValue: updated.name },
+    {
+      field: "description",
+      oldValue: existing.description ?? null,
+      newValue: updated.description ?? null,
+    },
+    {
+      field: "clientName",
+      oldValue: existing.client_name ?? null,
+      newValue: updated.clientName ?? null,
+    },
+    {
+      field: "startDate",
+      oldValue: existing.start_date ?? null,
+      newValue: updated.startDate ?? null,
+    },
+    {
+      field: "deadline",
+      oldValue: existing.deadline ?? null,
+      newValue: updated.deadline ?? null,
+    },
+    { field: "status", oldValue: existing.status, newValue: updated.status },
+    {
+      field: "priority",
+      oldValue: existing.priority,
+      newValue: updated.priority,
+    },
+    {
+      field: "budget",
+      oldValue: normalizeNullableNumber(existing.budget),
+      newValue: normalizeNullableNumber(updated.budget),
+    },
+    {
+      field: "managerId",
+      oldValue: Number(existing.manager_id),
+      newValue: Number(updated.managerId),
+    },
+  ];
+
+  const changes: Record<string, AuditFieldChange> = {};
+
+  for (const { field, oldValue, newValue } of comparisons) {
+    if (oldValue !== newValue) {
+      changes[field] = {
+        old: oldValue,
+        new: newValue,
+      };
+    }
+  }
+
+  return changes;
+}
+
+
 export async function updateProjectService(
   actor: ProjectActor,
   projectId: number,
@@ -722,7 +914,8 @@ export async function updateProjectService(
     const project = await findProjectById(
       connection,
       actor.organizationId,
-      projectId
+      projectId,
+      true
     );
 
     if (!project) {
@@ -872,6 +1065,38 @@ export async function updateProjectService(
         updatedProject.name,
         invitedNewManagerId
       );
+    }
+
+    const effectiveManagerId =
+      actor.roleId === ORGANIZATION_ADMIN_ROLE_ID &&
+      data.managerId !== undefined
+        ? data.managerId
+        : Number(project.manager_id);
+
+    const changes = buildProjectChanges(project, {
+      name: updateData.name,
+      description: updateData.description,
+      clientName: updateData.clientName,
+      startDate: updateData.startDate,
+      deadline: updateData.deadline,
+      status: updateData.status,
+      priority: updateData.priority,
+      budget: updateData.budget,
+      managerId: effectiveManagerId,
+    });
+
+    if (Object.keys(changes).length > 0) {
+      await createAuditLogService(connection, {
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        action: "project.updated",
+        entityType: "project",
+        entityId: projectId,
+        description: `Updated project: ${updatedProject.name}`,
+        metadata: {
+          changes,
+        },
+      });
     }
 
     await connection.commit();

@@ -15,6 +15,7 @@ import {
 import { createTaskSchema, updateTaskStatusSchema, updateTaskSchema  } from "./task.schema";
 import { RowDataPacket } from "mysql2/promise";
 import { createNotificationService } from "../notifications/notification.service";
+import { createAuditLogService } from "../audit-logs/audit-log.service.js";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -49,6 +50,18 @@ export interface TaskActor {
 const ORGANIZATION_ADMIN_ROLE_ID = 2;
 const MANAGER_ROLE_ID = 3;
 const EMPLOYEE_ROLE_ID = 4;
+
+const TASK_STATUS_LABELS: Record<string, string> = {
+  to_do: "To Do",
+  in_progress: "In Progress",
+  in_review: "In Review",
+  blocked: "Blocked",
+  completed: "Completed",
+};
+
+function formatTaskStatusLabel(status: string): string {
+  return TASK_STATUS_LABELS[status] ?? status.replace(/_/g, " ");
+}
 
 
 export async function createTaskService(
@@ -236,6 +249,52 @@ if (
     htmlContent,
   });
 }
+
+    await createAuditLogService(connection, {
+      organizationId: actor.organizationId,
+      actorId: actor.userId,
+      action: "task.created",
+      entityType: "task",
+      entityId: taskId,
+      description: `Created task: ${data.title}`,
+      metadata: {
+        changes: {
+          title: {
+            old: null,
+            new: data.title,
+          },
+          description: {
+            old: null,
+            new: data.description ?? null,
+          },
+          status: {
+            old: null,
+            new: data.status,
+          },
+          priority: {
+            old: null,
+            new: data.priority,
+          },
+          startDate: {
+            old: null,
+            new: data.startDate ?? null,
+          },
+          dueDate: {
+            old: null,
+            new: data.dueDate ?? null,
+          },
+          projectId: {
+            old: null,
+            new: data.projectId ?? null,
+          },
+          assignedTo: {
+            old: null,
+            new: data.assignedTo ?? null,
+          },
+        },
+      },
+    });
+
     await connection.commit();
 
     return { taskId };
@@ -715,11 +774,12 @@ export const updateTaskStatusService = async (
   try {
     await connection.beginTransaction();
 
-    // Find the task within the actor's organization
+    // Lock and find the task within the actor's organization
     const task = await findTaskById(
       connection,
       actor.organizationId,
-      taskId
+      taskId,
+      true
     );
 
     if (!task) {
@@ -873,6 +933,23 @@ export const updateTaskStatusService = async (
         });
       }
     }
+
+    await createAuditLogService(connection, {
+      organizationId: actor.organizationId,
+      actorId: actor.userId,
+      action: "task.status_changed",
+      entityType: "task",
+      entityId: taskId,
+      description: `Changed task status from ${formatTaskStatusLabel(task.status)} to ${formatTaskStatusLabel(newStatus)}`,
+      metadata: {
+        changes: {
+          status: {
+            old: task.status,
+            new: newStatus,
+          },
+        },
+      },
+    });
 
     await connection.commit();
 
