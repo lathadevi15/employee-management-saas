@@ -1,17 +1,20 @@
 
+export const AUDIT_ACTIONS = [
+  "user.created",
+  "user.updated",
+  "user.deactivated",
+  "user.role_changed",
+  "project.created",
+  "project.updated",
+  "task.created",
+  "task.status_changed",
+  "project.member_added",
+] as const;
+
 /**
  * All supported audit actions in Teammatrix.
  */
-export type AuditAction =
-  | "user.created"
-  | "user.updated"
-  | "user.deactivated"
-  | "user.role_changed"
-  | "project.created"
-  | "project.updated"
-  | "task.created"
-  | "task.status_changed"
-  | "project.member_added";
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
 /**
  * Types of entities that can have audit records.
@@ -60,4 +63,35 @@ export interface AuditLog {
   description: string;
   metadata: AuditMetadata;
   created_at: Date;
+}
+
+export interface AuditLogActor {
+  userId: number;
+  organizationId: number;
+  roleId: number;
+}
+
+export interface AuditLogListItem extends AuditLog {
+  actor_name: string | null;
+  actor_email: string | null;
+}
+
+export interface AuditLogFilterParams {
+  organizationId: number;
+  userId?: number;
+  action?: AuditAction;
+  startDate?: string;
+  endDate?: string;
+}
+
+export interface AuditLogPagination {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface GetAuditLogsResult {
+  auditLogs: AuditLogListItem[];
+  pagination: AuditLogPagination;
 }

@@ -1,7 +1,19 @@
 import { PoolConnection } from "mysql2/promise";
+import { db } from "../../config/database.js";
 
-import { createAuditLog } from "./audit-log.repository.js";
-import { CreateAuditLogInput } from "./audit-log.types.js";
+import {
+  countAuditLogs,
+  createAuditLog,
+  findAuditLogs,
+} from "./audit-log.repository.js";
+import { getAuditLogsSchema } from "./audit-log.schema.js";
+import {
+  AuditLogActor,
+  CreateAuditLogInput,
+  GetAuditLogsResult,
+} from "./audit-log.types.js";
+
+const ORGANIZATION_ADMIN_ROLE_ID = 2;
 
 // Create an audit log record.
 export async function createAuditLogService(
@@ -9,4 +21,52 @@ export async function createAuditLogService(
   input: CreateAuditLogInput
 ): Promise<number> {
   return await createAuditLog(connection, input);
+}
+
+// Retrieve paginated, filtered audit logs for an organization admin.
+export async function getAuditLogsService(
+  actor: AuditLogActor,
+  query: unknown
+): Promise<GetAuditLogsResult> {
+  if (actor.roleId !== ORGANIZATION_ADMIN_ROLE_ID) {
+    throw new Error("FORBIDDEN");
+  }
+
+  const parsed = getAuditLogsSchema.safeParse(query);
+
+  if (!parsed.success) {
+    throw new Error("INVALID_QUERY_PARAMS");
+  }
+
+  const { page, limit, userId, action, startDate, endDate } = parsed.data;
+  const offset = (page - 1) * limit;
+
+  const filters = {
+    organizationId: actor.organizationId,
+    userId,
+    action,
+    startDate,
+    endDate,
+  };
+
+  const connection = await db.getConnection();
+
+  try {
+    const [auditLogs, total] = await Promise.all([
+      findAuditLogs(connection, filters, limit, offset),
+      countAuditLogs(connection, filters),
+    ]);
+
+    return {
+      auditLogs,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+      },
+    };
+  } finally {
+    connection.release();
+  }
 }
