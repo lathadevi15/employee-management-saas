@@ -71,6 +71,13 @@ export interface AuditLogActor {
   roleId: number;
 }
 
+export interface AuditLogFilterUser {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+}
+
 export interface AuditLogListItem extends AuditLog {
   actor_name: string | null;
   actor_email: string | null;

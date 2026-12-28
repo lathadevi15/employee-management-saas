@@ -7,12 +7,15 @@ import {
 
 import {
   AuditLogFilterParams,
+  AuditLogFilterUser,
   AuditLogListItem,
   AuditMetadata,
   CreateAuditLogInput,
 } from "./audit-log.types.js";
 
 interface AuditLogDbRow extends AuditLogListItem, RowDataPacket {}
+
+interface AuditLogUserDbRow extends AuditLogFilterUser, RowDataPacket {}
 
 interface AuditLogCountRow extends RowDataPacket {
   total: number;
@@ -149,4 +152,30 @@ export async function countAuditLogs(
   );
 
   return Number(rows[0]?.total ?? 0);
+}
+
+// Fetch organization users for audit-log actor filtering.
+export async function findAuditLogUsersByOrganization(
+  connection: PoolConnection,
+  organizationId: number
+): Promise<AuditLogFilterUser[]> {
+  const [rows] = await connection.execute<AuditLogUserDbRow[]>(
+    `SELECT
+       u.id,
+       u.name,
+       u.email,
+       r.name AS role
+     FROM users u
+     INNER JOIN roles r ON r.id = u.role_id
+     WHERE u.organization_id = ?
+     ORDER BY u.name ASC, u.id ASC`,
+    [organizationId]
+  );
+
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    role: row.role,
+  }));
 }

@@ -5,10 +5,12 @@ import {
   countAuditLogs,
   createAuditLog,
   findAuditLogs,
+  findAuditLogUsersByOrganization,
 } from "./audit-log.repository.js";
 import { getAuditLogsSchema } from "./audit-log.schema.js";
 import {
   AuditLogActor,
+  AuditLogFilterUser,
   CreateAuditLogInput,
   GetAuditLogsResult,
 } from "./audit-log.types.js";
@@ -66,6 +68,26 @@ export async function getAuditLogsService(
         totalPages: total === 0 ? 0 : Math.ceil(total / limit),
       },
     };
+  } finally {
+    connection.release();
+  }
+}
+
+// Retrieve users in the authenticated organization for actor filtering.
+export async function getAuditLogUsersService(
+  actor: AuditLogActor
+): Promise<AuditLogFilterUser[]> {
+  if (actor.roleId !== ORGANIZATION_ADMIN_ROLE_ID) {
+    throw new Error("FORBIDDEN");
+  }
+
+  const connection = await db.getConnection();
+
+  try {
+    return await findAuditLogUsersByOrganization(
+      connection,
+      actor.organizationId
+    );
   } finally {
     connection.release();
   }

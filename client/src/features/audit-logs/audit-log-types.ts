@@ -1,13 +1,16 @@
-export type AuditAction =
-  | "user.created"
-  | "user.updated"
-  | "user.deactivated"
-  | "user.role_changed"
-  | "project.created"
-  | "project.updated"
-  | "task.created"
-  | "task.status_changed"
-  | "project.member_added";
+export const AUDIT_ACTIONS = [
+  "user.created",
+  "user.updated",
+  "user.deactivated",
+  "user.role_changed",
+  "project.created",
+  "project.updated",
+  "task.created",
+  "task.status_changed",
+  "project.member_added",
+] as const;
+
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
 export type AuditEntityType = "user" | "project" | "task";
 
@@ -48,4 +51,20 @@ export interface AuditLogPagination {
 export interface AuditLogsResponse {
   auditLogs: AuditLog[];
   pagination: AuditLogPagination;
+}
+
+export interface AuditLogUserOption {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+}
+
+export interface GetAuditLogsParams {
+  page?: number;
+  limit?: number;
+  userId?: number;
+  action?: AuditAction;
+  startDate?: string;
+  endDate?: string;
 }
