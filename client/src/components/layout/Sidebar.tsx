@@ -8,7 +8,11 @@ import {
   ListChecks,
   Bell,
   Layers,
+  ScrollText,
 } from "lucide-react";
+import { useAuth } from "@/features/auth/AuthContext";
+
+const ORGANIZATION_ADMIN_ROLE_ID = 2;
 
 const navigationItems = [
   {
@@ -44,6 +48,19 @@ const navigationItems = [
 ];
 
 export default function Sidebar() {
+  const { user } = useAuth();
+  const visibleNavigationItems =
+    user?.roleId === ORGANIZATION_ADMIN_ROLE_ID
+      ? [
+          ...navigationItems,
+          {
+            name: "Audit Logs",
+            path: "/audit-logs",
+            icon: ScrollText,
+          },
+        ]
+      : navigationItems;
+
   return (
     <aside className="fixed left-0 top-0 z-40 flex h-screen w-64 flex-col border-r border-gray-200 bg-white">
       {/* Logo */}
@@ -63,7 +80,7 @@ export default function Sidebar() {
           Workspace
         </p>
 
-        {navigationItems.map((item) => {
+        {visibleNavigationItems.map((item) => {
           const Icon = item.icon;
 
           return (

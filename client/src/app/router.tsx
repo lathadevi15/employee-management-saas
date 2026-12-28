@@ -21,6 +21,8 @@ import TaskDetailsPage from "../features/tasks/pages/TaskDetailsPage";
 import EditTaskPage from "../features/tasks/pages/EditTaskPage";
 import AppLayout from "../components/layout/AppLayout";
 import NotificationsPage from "../features/notifications/pages/NotificationsPage";
+import AdminRoute from "../features/auth/components/AdminRoute";
+import AuditLogsPage from "../features/audit-logs/pages/AuditLogsPage";
 
 export const router = createBrowserRouter([
   {
@@ -105,6 +107,14 @@ export const router = createBrowserRouter([
   path: "/notifications",
   element: <NotificationsPage />,
 },
+        {
+          path: "/audit-logs",
+          element: (
+            <AdminRoute>
+              <AuditLogsPage />
+            </AdminRoute>
+          ),
+        },
       ],
     },
   ],
