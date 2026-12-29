@@ -1,1 +1,1 @@
-Learning Git pull command - Practical exercise.
+Learning Git pull command -New Practical exercise.
